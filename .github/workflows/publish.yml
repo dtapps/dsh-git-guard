@@ -1,10 +1,13 @@
 # 发布工作流：与 CNB 的 .cnb/workflows/release.yml 对齐。
 # 文件名用 publish.yml，避免与旧 release.yml 的 GitHub 缓存状态冲突。
-# 纯 Node 插件，没有 Go / Wails 构建步骤。两种触发共用同一套步骤：
-#   * 每天 UTC 00:00 定时发 nightly（VERSION=nightly 自动展开为 <最新正式版+1补丁>-nightly.<日期>）
-#   * workflow_dispatch 手动填 version（semver 或 nightly）与 commit（留空用触发分支 HEAD）
+# 纯 Node 插件，没有 Go / Wails 构建步骤。两种触发都先跑独立的 version-gate job：
+#   * 每天 UTC 00:00 定时发 nightly（version=nightly 自动展开）
+#   * workflow_dispatch 手动填 version（semver 或 nightly），发布触发分支的最新提交
+# version-gate 用 dtapps/release-version-action@main 解析版本号并校验 Tag；
+# 只有门禁成功后，release 和 publish-npm 才会通过 needs 启动。
 #
-# version 规则见 scripts/ci/resolve-version.sh。
+# version 规则由 release-version-action 统一处理；包版本已存在时门禁跳过 validate、
+# 发布步骤跳过，工作流保持成功（避免已发版本重复建 Tag）。
 # 两个 CI 各发各的制品库：CNB 流水线发到 CNB 制品库，这里发到 GitHub Packages。
 # GitHub Packages 要求 scope 与仓库 owner（dtapps）一致，所以发布前把包名改成
 # @dtapps/dsh-git-guard；CNB 制品库仍用 package.json 原有的 @dtapp/dsh-git-guard。
@@ -28,11 +31,6 @@ on:
         required: true
         type: string
         default: nightly
-      commit:
-        description: '要发布的提交 SHA（留空用当前分支最新提交）'
-        required: false
-        type: string
-        default: ''
 
 permissions:
   contents: write
@@ -54,7 +52,86 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 独立门禁：解析版本号 + 校验 Tag，只有本 job 成功后 release / publish-npm 才启动。
+  version-gate:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.parse.outputs.version }}
+      tag: ${{ steps.parse.outputs.tag }}
+      channel: ${{ steps.parse.outputs.channel }}
+      prerelease: ${{ steps.parse.outputs.prerelease }}
+      dist_tag: ${{ steps.dist_tag.outputs.dist_tag }}
+      exists: ${{ steps.version_exists.outputs.exists }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 解析版本号
+        id: parse
+        uses: dtapps/release-version-action@main
+        with:
+          mode: parse
+          version: ${{ github.event_name == 'schedule' && 'nightly' || inputs.version }}
+          default_nightly: true
+          fetch_tags: true
+          nightly_fallback: zero
+
+      - name: 计算 npm dist-tag
+        id: dist_tag
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.parse.outputs.channel }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            stable) echo "dist_tag=latest" >> "$GITHUB_OUTPUT" ;;
+            rc|beta|alpha|nightly) echo "dist_tag=$CHANNEL" >> "$GITHUB_OUTPUT" ;;
+            *) echo "dist_tag=next" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # 包版本已存在时跳过 validate，保持「已存在则全部跳过、工作流成功」的口径；
+      # 查询失败一律当作不存在继续走门禁，避免误判导致漏发。
+      - name: 检查包版本是否已存在
+        id: version_exists
+        shell: bash
+        env:
+          VERSION: ${{ steps.parse.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          host="${PUBLISH_REGISTRY#https://}"
+          host="${host%/}"
+          npm config set "//${host}/:_authToken" "${NODE_AUTH_TOKEN}"
+          set +e
+          npm view "${PUBLISH_NAME}@${VERSION}" version --registry "$PUBLISH_REGISTRY" >/dev/null 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "::notice::包版本 ${PUBLISH_NAME}@${VERSION} 已存在，跳过 Tag 校验与后续发布"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "包版本 ${PUBLISH_NAME}@${VERSION} 不存在，继续校验 Tag"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 校验 parse 输出的 Tag：同名 Tag 重复 / 正式版比已有版本旧都会失败。
+      # nightly 同日重跑允许已有 Tag，后续 release job 会删除并重建同名 Release/Tag。
+      - name: 校验版本号与 Tag
+        id: validate
+        if: steps.version_exists.outputs.exists != 'true'
+        uses: dtapps/release-version-action@main
+        with:
+          mode: validate
+          version: ${{ steps.parse.outputs.tag }}
+          fetch_tags: true
+          allow_existing_nightly: true
+
   release:
+    needs: version-gate
     runs-on: ubuntu-26.04
     container:
       image: ghcr.io/dtapps/golang:latest
@@ -66,14 +143,12 @@ jobs:
       dist_tag: ${{ steps.version.outputs.DIST_TAG }}
       exists: ${{ steps.version_exists.outputs.exists }}
     env:
-      VERSION: ${{ github.event_name == 'schedule' && 'nightly' || inputs.version }}
       NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ inputs.commit || github.sha }}
 
       # 缓存同步下来的模板脚本；key 绑定仓库内脚本内容，脚本一改就换新缓存，
       # 避免旧缓存把已跟踪脚本（如 resolve-prerelease.sh）恢复成旧版本。
@@ -103,45 +178,31 @@ jobs:
           echo "npm $(npm -v) / node $(node -v)"
           cat "$HOME/.npmrc"
 
-      - name: 切换到指定提交
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -n "${{ inputs.commit }}" ]; then
-            echo "built from ${{ inputs.commit }}"
-          else
-            echo "built from ${GITHUB_SHA}"
-          fi
-
-      - name: 解析版本
+      # 直接接收 version-gate 的结果，不在 release job 重新解析 / 重新查版本。
+      # 保留 steps.version / steps.version_exists 的输出名，沿用下面已有的步骤条件。
+      - name: 接收版本门禁结果
         id: version
         shell: bash
+        env:
+          VERSION: ${{ needs.version-gate.outputs.version }}
+          TAG: ${{ needs.version-gate.outputs.tag }}
+          PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
+          DIST_TAG: ${{ needs.version-gate.outputs.dist_tag }}
         run: |
           set -euo pipefail
-          bash scripts/ci/resolve-version.sh
-          while IFS='=' read -r key value; do
-            echo "${key}=${value}" >> "$GITHUB_OUTPUT"
-          done < .version.env
+          {
+            echo "VERSION=${VERSION}"
+            echo "TAG=${TAG}"
+            echo "PRERELEASE=${PRERELEASE}"
+            echo "DIST_TAG=${DIST_TAG}"
+          } >> "$GITHUB_OUTPUT"
 
-      # 包版本已存在则跳过后续全部步骤（工作流保持成功）。
-      - name: 检查包版本是否已存在
+      - name: 接收版本存在标记
         id: version_exists
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.VERSION }}
-        run: |
-          set -euo pipefail
-          set +e
-          npm view "${PUBLISH_NAME}@${VERSION}" version --registry "$PUBLISH_REGISTRY" >/dev/null 2>&1
-          rc=$?
-          set -e
-          if [ "$rc" -eq 0 ]; then
-            echo "::notice::包版本 ${PUBLISH_NAME}@${VERSION} 已存在，后续发布步骤将跳过"
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "包版本 ${PUBLISH_NAME}@${VERSION} 不存在，继续发布"
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+          EXISTS: ${{ needs.version-gate.outputs.exists }}
+        run: echo "exists=${EXISTS}" >> "$GITHUB_OUTPUT"
 
       - name: 包版本已存在，跳过后续步骤
         if: steps.version_exists.outputs.exists == 'true'
@@ -200,16 +261,31 @@ jobs:
         shell: bash
         run: cp docs/README.github.md README.md
 
-      # Release 正文：README 的安装用法 + release-changelog.sh 生成的变更内容。
-      - name: 生成 Release 正文
+      # mode=changelog 只生成分组提交变更；安装段仍从 docs/README.github.md 提取，
+      # 与 CNB 的 README.md 安装段保持同源同步。
+      - name: 生成更新内容
+        id: changelog
+        if: steps.version_exists.outputs.exists != 'true'
+        uses: dtapps/release-changelog-action@main
+        with:
+          mode: changelog
+          version: ${{ steps.version.outputs.TAG }}
+          out_file: CHANGELOG.md
+          changelog_limit: 50
+          fetch_tags: true
+          fetch_history: true
+
+      - name: 组装 Release 正文
         if: steps.version_exists.outputs.exists != 'true'
         shell: bash
         env:
-          TAG: ${{ steps.version.outputs.TAG }}
-          REPO_URL: https://github.com/${{ github.repository }}
+          CHANGELOG_FILE: ${{ steps.changelog.outputs.body_file }}
         run: |
           set -euo pipefail
-          export COMMIT_URL="${REPO_URL}/commit"
+          test -n "$CHANGELOG_FILE" || { echo "::error::更新内容文件路径为空"; exit 1; }
+          if [ ! -s "$CHANGELOG_FILE" ]; then
+            echo "首次发布" > "$CHANGELOG_FILE"
+          fi
           {
             echo "## 安装"
             echo
@@ -217,7 +293,7 @@ jobs:
             echo
             echo "## 更新内容"
             echo
-            sh scripts/ci/release-changelog.sh "$TAG"
+            cat "$CHANGELOG_FILE"
           } > release_body.md
 
       - name: 创建 Release
@@ -313,13 +389,12 @@ jobs:
   # 不在这里按主包 exists 跳过：npmjs 是独立源，是否已有该版本由 publish-npm.yml
   # 自己检查并决定跳过，避免外层误跳过导致 npmjs 漏发。
   publish-npm:
-    needs: release
+    needs: [release, version-gate]
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/publish-npm.yml
     with:
       version: ${{ needs.release.outputs.version }}
-      commit: ${{ inputs.commit || github.sha }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
