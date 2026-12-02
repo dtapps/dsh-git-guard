@@ -3,7 +3,7 @@
 # 纯 Node 插件，没有 Go / Wails 构建步骤。两种触发都先跑独立的 version-gate job：
 #   * 每天 UTC 00:00 定时发 nightly（version=nightly 自动展开）
 #   * workflow_dispatch 手动填 version（semver 或 nightly），发布触发分支的最新提交
-# version-gate 用 dtapps/release-version-action@main 解析版本号并校验 Tag；
+# version-gate 用 dtapps/release-version-action@v1.0.2 解析版本号并校验 Tag；
 # 只有门禁成功后，release 和 publish-npm 才会通过 needs 启动。
 #
 # version 规则由 release-version-action 统一处理；包版本已存在时门禁跳过 validate、
@@ -72,7 +72,7 @@ jobs:
 
       - name: 解析版本号
         id: parse
-        uses: dtapps/release-version-action@main
+        uses: dtapps/release-version-action@v1.0.2
         with:
           mode: parse
           version: ${{ github.event_name == 'schedule' && 'nightly' || inputs.version }}
@@ -123,7 +123,7 @@ jobs:
       - name: 校验版本号与 Tag
         id: validate
         if: steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-version-action@main
+        uses: dtapps/release-version-action@v1.0.2
         with:
           mode: validate
           version: ${{ steps.parse.outputs.tag }}
@@ -266,7 +266,7 @@ jobs:
       - name: 生成更新内容
         id: changelog
         if: steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-changelog-action@main
+        uses: dtapps/release-changelog-action@v1.0.3
         with:
           mode: changelog
           version: ${{ steps.version.outputs.TAG }}
@@ -311,7 +311,7 @@ jobs:
       # dry_run 必须显式为 false，否则插件默认只列出待删除版本。
       - name: 清理旧 nightly（只保留最近 3 个）
         if: steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-cleaner-action@main
+        uses: dtapps/release-cleaner-action@v1.1.3
         continue-on-error: true
         with:
           mode: by_count
