@@ -5,7 +5,7 @@
 #   1. .trigger_version_gate：release-version 插件 parse + validate；只有解析成功且
 #      Tag 校验通过才用 cnb:resolve 发通知（key: release-version-gate）。
 #   2. .trigger_release：首步 cnb:await 等同一个 key，拿到门禁导出的 VERSION / TAG /
-#      DIST_TAG / PRERELEASE / VERSION_EXISTS 后，才跑同步脚本、自检、Release、发布与索引。
+#      DIST_TAG / PRERELEASE / VERSION_EXISTS 后，才跑同步脚本、自检、Release 与发布。
 # await / resolve 只能写在 stages 里，key 必须配对，且只对同一事件触发的 pipeline 生效；
 # 门禁失败时不会 resolve，await 会因死锁检测失败，后续步骤一律不执行。
 #
@@ -24,6 +24,10 @@
 # 版本解析与校验用 docker.cnb.cool/dtapp/plugins/release-version:latest；插件不创建或
 # 删除 Tag，旧 Release/tag 的清理仍由下面的发布流水线负责。包版本已存在时门禁跳过
 # validate、发布流水线跳过全部发布步骤，工作流保持成功（避免已发版本重复建 Tag）。
+#
+# 发布成功后跨仓库触发 dsh-git-guard-docs 的 api_trigger_update_market_index
+# （更新文档站插件市场索引，索引已全部由 docs 仓库维护），令牌取导入的
+# envs/dsh-git-guard.yml 里的 DOCS_TRIGGER_TOKEN，失败不阻断发布。
 #
 # 制品库地址需写死（见
 # https://docs.cnb.cool/zh/build/build-in-env.md）：
@@ -132,7 +136,10 @@
       - /root/.local/share/pnpm/store:copy-on-write # pnpm 全局存储 - 加速前端依赖安装
       - ./scripts/ci:copy-on-write # 模板脚本缓存；卷会整体挂载该目录，同步前需先还原跟踪文件
   # NPC 开关：npc.yml 提供 NPC_ENABLED=true；改成 false 可全局关闭 NPC 派活。
-  imports: https://cnb.cool/dtapp/envs/-/blob/main/npc.yml
+  # dsh-git-guard.yml 提供本仓库用到的配置与密钥变量（含 DOCS_TRIGGER_TOKEN）。
+  imports:
+    - https://cnb.cool/dtapp/envs/-/blob/main/npc.yml
+    - https://cnb.cool/dtapp/envs/-/blob/main/dsh-git-guard.yml
   stages:
     # 门禁通过（cnb:resolve）后才继续；await 把门禁算好的版本信息带进本流水线。
     # 门禁失败时不会 resolve，死锁检测会让本流水线失败，后续步骤一律不执行。
@@ -159,31 +166,10 @@
         [ "$VERSION_EXISTS" = "true" ]
       script: echo "包版本已存在，跳过后续全部步骤"
 
-    # 重跑同一版本时先删掉旧的 Release 与 tag，保证下面能重新创建。
-    # tag 也可能已经被删过，这里允许失败，不阻断发布。
-    - name: 删除同名旧 Release 与 tag（如果存在）
-      if: |
-        [ "$VERSION_EXISTS" != "true" ]
-      allowFailure: true
-      script: sh scripts/ci/delete-release.sh --platform cnb --tag "$TAG"
-
     - name: 自检
       if: |
         [ "$VERSION_EXISTS" != "true" ]
       script: node test.mjs
-
-    - name: 创建 nightly 标签
-      if: |
-        [ "$VERSION_EXISTS" != "true" ]
-      script: bash scripts/ci/nightly-tag.sh
-
-    # CNB 发布内容里的 raw 链接固定到当前 tag，避免用户看到 /main/ 的漂移内容。
-    # - name: 把 README 里的 CNB main 链接改成当前版本
-    #   if: |
-    #     [ "$VERSION_EXISTS" != "true" ]
-    #   script: |
-    #     sed -i.bak "s|/-/git/raw/main/|/-/git/raw/${TAG}/|g" README.md
-    #     rm -f README.md.bak
 
     - name: 写入版本号与包名到 package.json
       if: |
@@ -200,8 +186,7 @@
         set -e
         printf '%s:registry=%s\n' "$PUBLISH_SCOPE" "$PUBLISH_REGISTRY" > .npmrc
 
-    # mode=changelog 只生成分组提交变更；下一步把 README.md 的「安装到 DeepSeekHarness」
-    # 段与变更内容组装成完整 Release 正文（两个平台正文结构保持一致）。
+    # mode=changelog 只生成分组提交变更；插件写出的 CHANGELOG.md 直接作为 Release 正文。
     - name: 生成更新内容
       if: |
         [ "$VERSION_EXISTS" != "true" ]
@@ -217,25 +202,6 @@
         body_file: CHANGELOG_FILE
         previous_tag: PREVIOUS_TAG
         commit_count: CHANGELOG_COMMIT_COUNT
-
-    - name: 组装 Release 正文
-      if: |
-        [ "$VERSION_EXISTS" != "true" ]
-      script: |
-        set -e
-        CHANGELOG_FILE="${CHANGELOG_FILE:-CHANGELOG.md}"
-        if [ ! -s "$CHANGELOG_FILE" ]; then
-          echo "首次发布" > "$CHANGELOG_FILE"
-        fi
-        {
-          echo "## 安装"
-          echo
-          awk '/^## 安装到 DeepSeekHarness/{flag=1;next}/^## 机制/{flag=0}flag' README.md
-          echo
-          echo "## 更新内容"
-          echo
-          cat "$CHANGELOG_FILE"
-        } > release_body.md
 
     - name: 准备发布参数
       if: |
@@ -256,13 +222,13 @@
       options:
         tag: $TAG
         title: 'DSHGitGuard $TAG'
-        descriptionFromFile: release_body.md
+        descriptionFromFile: $CHANGELOG_FILE
         preRelease: $PRERELEASE
         latest: $MAKE_LATEST
 
     # Release 已成功后再发布 npm；前面任一步失败都不会动制品库。
     - name: 发布到制品库
-      image: tencentcom/npm
+      image: tencentcom/npm:latest
       if: |
         [ "$VERSION_EXISTS" != "true" ]
       settings:
@@ -275,42 +241,27 @@
         access: public
         fail_on_version_conflict: false
 
-    # 发布后重建索引，用 Golang 镜像格式化，再创建 PR + 自动批准 + 合并。
-    - name: 重建插件市场索引
+    # 发布成功后跨仓库触发文档站的插件市场索引工作流
+    # （dsh-git-guard-docs/.cnb/workflows/update-market-index.yml 的
+    # api_trigger_update_market_index 事件，env 需要 version 与 files）。
+    # 令牌用专用密钥变量 DOCS_TRIGGER_TOKEN（由 imports 的 envs/dsh-git-guard.yml 提供）：
+    # 需要对 dtapp/dsh-git-guard-docs 有「触发器」权限；内置 CNB_TOKEN 在 crontab
+    # 定时任务里默认只能访问当前仓库。
+    # 索引更新是发布后的附带动作，失败不阻断发布结果。
+    - name: 触发文档站更新插件市场索引
       if: |
         [ "$VERSION_EXISTS" != "true" ]
-      script: node scripts/ci/update-index-pr.mjs --platform=cnb --build-only
-
-    # - name: 格式化索引
-    #   image: docker.cnb.cool/dtapp/golang
-    #   if: |
-    #     [ "$VERSION_EXISTS" != "true" ]
-    #   allowFailure: true
-    #   script: make format
-
-    - name: 准备索引更新分支
-      if: |
-        [ "$VERSION_EXISTS" != "true" ]
-      script: |
-        set -e
-        node scripts/ci/update-index-pr.mjs --platform=cnb --prepare-only
-        if [ -f .index-pr-branch ]; then
-          INDEX_BRANCH="$(cat .index-pr-branch)"
-          echo "##[set-output INDEX_BRANCH=${INDEX_BRANCH}]"
-        fi
-      exports:
-        INDEX_BRANCH: INDEX_BRANCH
-
-    - name: 创建索引更新 PR
-      image: cnbcool/create-pr:latest
-      if: |
-        [ -n "$INDEX_BRANCH" ]
-      settings:
-        target_branch: main
-        head_branch: $INDEX_BRANCH
-        title: 'chore: 更新插件市场索引源到 $VERSION'
-        body: |
-          发布 $VERSION 后自动重建插件市场索引。
+      allowFailure: true
+      type: cnb:trigger
+      options:
+        token: $DOCS_TRIGGER_TOKEN
+        slug: dtapp/dsh-git-guard-docs
+        branch: main
+        event: api_trigger_update_market_index
+        title: '发布 $VERSION 后更新插件市场索引'
+        env:
+          version: $VERSION
+          files: market/index.json
 
 main:
   # 定时（每天北京时间 00:00）与手动（web_trigger_publish 按钮）各跑一组
@@ -324,44 +275,3 @@ main:
     - *trigger_version_gate
     - *trigger_release
 
-  # 索引 PR 先做确定性校验，再由 NPC「索引审查员」审查并批准；
-  # 分支保护的 NPC 评审要求只能由 NPC 批准来满足。
-  pull_request:
-    - name: 索引更新 PR NPC 审查
-      imports:
-        - https://cnb.cool/dtapp/envs/-/blob/main/npc.yml
-        - https://cnb.cool/dtapp/envs/-/blob/main/dsh-git-guard.yml
-      ifModify:
-        - market/index.json
-      stages:
-        - name: 确定性校验索引与插件逻辑
-          image: node:26
-          script: |
-            set -e
-            node test.mjs
-            node .cnb/scripts/verify-index.mjs
-        - name: NPC 审查并批准
-          if: |
-            [ "$NPC_ENABLED" = "true" ]
-          docker:
-            image: cnbcool/default-npc:latest
-          type: npc:go
-          options:
-            role: 索引审查员
-            systemPrompt: 你是 dsh-git-guard 仓库的自动化审查助手，只审查 market/index.json 的更新，严格遵守角色指令。
-            userPrompt: 请按「索引审查员」的职责审查当前 PR。PR 编号在环境变量 CNB_PULL_REQUEST_IID 中，仓库在 CNB_REPO_SLUG 中，校验通过后按角色指令调用 approve 接口批准，不通过则提交
-              REQUEST_CHANGES 评审。
-            maxTurns: 60
-
-  # 前置条件：main 分支保护必须勾选「需要评审人批准」，否则本事件不会触发。
-  pull_request.mergeable:
-    - name: 自动合并索引更新 PR
-      ifModify:
-        - market/index.json
-      stages:
-        - name: 自动合并
-          type: git:auto-merge
-          options:
-            mergeType: squash
-            removeSourceBranch: true
-            ignoreAssignee: true
