@@ -9,8 +9,9 @@
 # version-gate job 在 workflow_call 路径只解析版本、不重复校验 Tag（父工作流已校验，
 # 且此时父工作流刚创建完 Tag）；workflow_dispatch 手动补发时才解析并校验 Tag。
 #
-# 只做「发到 npm」这一段：tag、Release、索引 PR 由 Release 工作流负责，这里重复
-# 它们只会和已存在的 tag / Release 抢。
+# 只做「发到 npm」这一段：tag、Release 由 Release 工作流负责，这里重复它们只会和
+# 已存在的 tag / Release 抢。插件市场索引由 dsh-git-guard-docs 仓库维护，发布成功后
+# 通过 OpenAPI 触发那边的 api_trigger_update_market_index 更新 market/index.npm.json。
 #
 # 发布前的同步顺序（与另外两个源一致）：
 #   1. 把 version 写进 package.json（同时改包名为 @dtapp/dsh-git-guard、仓库地址指向 GitHub）
@@ -20,7 +21,8 @@
 # 也可以手动 workflow_dispatch 补发，此时必须自己填 version。
 #
 # version 规则见 scripts/ci/resolve-version.sh。
-# npm 公共源不需要插件市场索引：DSH 默认就支持 npm 官方源。
+# 发布后会触发 docs 仓库更新插件市场索引里的 npm 源条目（market/index.npm.json），
+# 需要 secrets.DOCS_TRIGGER_TOKEN。
 #
 # 认证（两条路径，npm 优先用 OIDC）：
 #   1. trusted publishing：本文件与调用方（publish.yml）都声明 id-token: write，
@@ -56,6 +58,9 @@ on:
         type: string
     secrets:
       NPM_TOKEN:
+        required: false
+      # 触发 docs 仓库索引更新用；workflow_call 不会自动继承调用方 secrets，必须显式声明并由调用方传。
+      DOCS_TRIGGER_TOKEN:
         required: false
   workflow_dispatch:
     inputs:
@@ -306,3 +311,27 @@ jobs:
             exit 0
           fi
           exit "$rc"
+
+      # 发布成功后通过 OpenAPI 触发文档站的插件市场索引工作流（跨仓库），
+      # 事件见 dsh-git-guard-docs/.cnb/workflows/update-market-index.yml 的
+      # api_trigger_update_market_index，env 需要 version 与 files。
+      # 令牌 secrets.DOCS_TRIGGER_TOKEN 需要对 dtapp/dsh-git-guard-docs 有触发器权限；
+      # 索引更新是发布后的附带动作，失败不阻断发布结果。
+      - name: 触发文档站更新插件市场索引
+        if: steps.version_exists.outputs.exists != 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          CNB_API: ${{ vars.CNB_API_ENDPOINT || 'https://api.cnb.cool' }}
+          DOCS_TRIGGER_TOKEN: ${{ secrets.DOCS_TRIGGER_TOKEN }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          [ -n "$DOCS_TRIGGER_TOKEN" ] || { echo "::warning::未配置 secrets.DOCS_TRIGGER_TOKEN，跳过索引更新"; exit 0; }
+          curl -fsS --max-time 60 -X POST \
+            "${CNB_API%/}/dtapp/dsh-git-guard-docs/-/build/start" \
+            -H "Authorization: Bearer ${DOCS_TRIGGER_TOKEN}" \
+            -H 'Accept: application/vnd.cnb.api+json' \
+            -H 'Content-Type: application/json' \
+            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"files\":\"market/index.npm.json\"}}"
+          echo "已触发文档站更新 market/index.npm.json（${VERSION}）"

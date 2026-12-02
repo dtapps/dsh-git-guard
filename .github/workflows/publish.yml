@@ -209,16 +209,6 @@ jobs:
         shell: bash
         run: echo "::notice::包版本已存在，跳过后续全部步骤"
 
-      # 重跑同一版本时先删掉旧的 Release 与 tag，保证下面能重新创建。
-      - name: 删除同名旧 Release 与 tag（如果存在）
-        if: steps.version_exists.outputs.exists != 'true'
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_TO_DELETE: ${{ steps.version.outputs.TAG }}
-        run: sh scripts/ci/delete-release.sh --platform github --tag "$TAG_TO_DELETE"
-
       - name: 插件逻辑自检
         if: steps.version_exists.outputs.exists != 'true'
         run: node test.mjs
@@ -226,14 +216,6 @@ jobs:
       - name: 辅助脚本自检
         if: steps.version_exists.outputs.exists != 'true'
         run: node test-setup-registry.mjs
-
-      - name: 创建标签
-        if: steps.version_exists.outputs.exists != 'true'
-        shell: bash
-        env:
-          TAG: ${{ steps.version.outputs.TAG }}
-          CNB_COMMIT: ${{ github.sha }}
-        run: bash scripts/ci/nightly-tag.sh
 
       - name: 写入版本号与 GitHub Packages 包名
         if: steps.version_exists.outputs.exists != 'true'
@@ -244,25 +226,12 @@ jobs:
           set -euo pipefail
           node -e "const fs=require('fs');const p=require('./package.json');p.version=process.env.PACKAGE_VERSION;p.name=process.env.PUBLISH_NAME;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
 
-      # GitHub Packages 上的包内 README 用 GitHub 版；仓库里的 README.md 不变。
-      # 源文件放在 docs/ 下：npm 会强制收录根目录所有 README* 文件，放根目录会被打进包里。
-      # GitHub 发布内容里的 raw 链接固定到当前 tag，避免用户看到 /main/ 的漂移内容。
-      # - name: 把 README 里的 GitHub main 链接改成当前版本
-      #   if: steps.version_exists.outputs.exists != 'true'
-      #   shell: bash
-      #   env:
-      #     TAG: ${{ steps.version.outputs.TAG }}
-      #   run: |
-      #     sed -i.bak "s|raw.githubusercontent.com/dtapps/dsh-git-guard/main/|raw.githubusercontent.com/dtapps/dsh-git-guard/${TAG}/|g" docs/README.github.md
-      #     rm -f docs/README.github.md.bak
-
       - name: 使用 docs/README.github.md 覆盖 README.md
         if: steps.version_exists.outputs.exists != 'true'
         shell: bash
         run: cp docs/README.github.md README.md
 
-      # mode=changelog 只生成分组提交变更；安装段仍从 docs/README.github.md 提取，
-      # 与 CNB 的 README.md 安装段保持同源同步。
+      # mode=changelog 只生成分组提交变更；插件写出的 CHANGELOG.md 直接作为 Release 正文。
       - name: 生成更新内容
         id: changelog
         if: steps.version_exists.outputs.exists != 'true'
@@ -275,35 +244,16 @@ jobs:
           fetch_tags: true
           fetch_history: true
 
-      - name: 组装 Release 正文
-        if: steps.version_exists.outputs.exists != 'true'
-        shell: bash
-        env:
-          CHANGELOG_FILE: ${{ steps.changelog.outputs.body_file }}
-        run: |
-          set -euo pipefail
-          test -n "$CHANGELOG_FILE" || { echo "::error::更新内容文件路径为空"; exit 1; }
-          if [ ! -s "$CHANGELOG_FILE" ]; then
-            echo "首次发布" > "$CHANGELOG_FILE"
-          fi
-          {
-            echo "## 安装"
-            echo
-            awk '/^## 安装到 DeepSeekHarness/{flag=1;next}/^## 机制/{flag=0}flag' docs/README.github.md
-            echo
-            echo "## 更新内容"
-            echo
-            cat "$CHANGELOG_FILE"
-          } > release_body.md
-
       - name: 创建 Release
         if: steps.version_exists.outputs.exists != 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.TAG }}
+          # tag 不存在时由 action 创建；默认落在仓库默认分支，这里钉到本次构建提交。
+          target_commitish: ${{ github.sha }}
           name: DSHGitGuard ${{ steps.version.outputs.TAG }}
           prerelease: ${{ steps.version.outputs.PRERELEASE == 'true' }}
-          body_path: release_body.md
+          body_path: ${{ steps.changelog.outputs.body_file }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -341,35 +291,29 @@ jobs:
           fi
           exit "$rc"
 
-      # 发布后重建索引，用 Golang 镜像格式化，再创建 PR + 自动批准 + 合并。
-      - name: 重建插件市场索引
+      # 发布成功后通过 OpenAPI 触发文档站的插件市场索引工作流（跨仓库）。
+      # 事件见 dsh-git-guard-docs/.cnb/workflows/update-market-index.yml 的
+      # api_trigger_update_market_index，env 需要 version 与 files。
+      # 令牌 secrets.DOCS_TRIGGER_TOKEN 需要对 dtapp/dsh-git-guard-docs 有触发器权限；
+      # 索引更新是发布后的附带动作，失败不阻断发布结果。
+      - name: 触发文档站更新插件市场索引
         if: steps.version_exists.outputs.exists != 'true'
+        continue-on-error: true
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/ci/update-index-pr.mjs --platform=github --build-only
-
-      # - name: 格式化索引
-      #   if: steps.version_exists.outputs.exists != 'true'
-      #   continue-on-error: true
-      #   shell: bash
-      #   run: |
-      #     set -euo pipefail
-      #     docker run --rm \
-      #       --user "$(id -u):$(id -g)" \
-      #       -e HOME=/tmp \
-      #       -v "$GITHUB_WORKSPACE:/workspace" \
-      #       -w /workspace \
-      #       ghcr.io/dtapps/golang \
-      #       make format
-
-      - name: 创建索引更新 PR 并自动批准
-        if: steps.version_exists.outputs.exists != 'true'
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_APPROVE_TOKEN: ${{ secrets.PR_APPROVE_TOKEN }}
-        run: node scripts/ci/update-index-pr.mjs --platform=github --skip-build
+          CNB_API: ${{ vars.CNB_API_ENDPOINT || 'https://api.cnb.cool' }}
+          DOCS_TRIGGER_TOKEN: ${{ secrets.DOCS_TRIGGER_TOKEN }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          [ -n "$DOCS_TRIGGER_TOKEN" ] || { echo "::warning::未配置 secrets.DOCS_TRIGGER_TOKEN，跳过索引更新"; exit 0; }
+          curl -fsS --max-time 60 -X POST \
+            "${CNB_API%/}/dtapp/dsh-git-guard-docs/-/build/start" \
+            -H "Authorization: Bearer ${DOCS_TRIGGER_TOKEN}" \
+            -H 'Accept: application/vnd.cnb.api+json' \
+            -H 'Content-Type: application/json' \
+            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"files\":\"market/index.github.json\"}}"
+          echo "已触发文档站更新 market/index.github.json（${VERSION}）"
 
   # 复制出来的 npm 公共源工作流：Release 跑完后，把上面算好的版本号原样传进去。
   # 用 workflow_call 而不是 workflow_run，是为了避免重新猜版本（tag 反推会取错）。
@@ -385,3 +329,6 @@ jobs:
       version: ${{ needs.release.outputs.version }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # 被调用的 publish-npm.yml 发布成功后用它触发 docs 仓库更新 market/index.npm.json；
+      # workflow_call 不会自动继承 secrets，必须在这里显式传。
+      DOCS_TRIGGER_TOKEN: ${{ secrets.DOCS_TRIGGER_TOKEN }}

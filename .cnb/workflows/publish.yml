@@ -215,6 +215,9 @@
 
     # 官方插件：Release 已存在时默认删除后重建（overlying: false）。
     # tag 必填且非 tag_push 事件不会自动取，title 缺省即等于 tag。
+    # descriptionFromFile 按「相对工作区的路径」解析，插件导出的 CHANGELOG_FILE 是
+    # /workspace/CHANGELOG.md 这类绝对路径，再传进去会拼成 workspace/workspace/... 报 404，
+    # 所以这里直接用相对路径（与上面 out_file 保持一致）。
     - name: 创建 Release
       type: git:release
       if: |
@@ -222,7 +225,7 @@
       options:
         tag: $TAG
         title: 'DSHGitGuard $TAG'
-        descriptionFromFile: $CHANGELOG_FILE
+        descriptionFromFile: CHANGELOG.md
         preRelease: $PRERELEASE
         latest: $MAKE_LATEST
 
