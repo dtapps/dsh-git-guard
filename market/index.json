@@ -50,6 +50,15 @@
       },
       "versions": [
         {
+          "version": "1.0.7-nightly.20261202",
+          "publishTimestamp": 1796140923,
+          "source": {
+            "type": "npm",
+            "registry": "https://npm.cnb.cool/dtapp/dsh/-/packages/"
+          },
+          "engines": {}
+        },
+        {
           "version": "1.0.7-nightly.20261201",
           "publishTimestamp": 1796054637,
           "source": {
@@ -133,15 +142,6 @@
         {
           "version": "1.0.4",
           "publishTimestamp": 1795437584,
-          "source": {
-            "type": "npm",
-            "registry": "https://npm.cnb.cool/dtapp/dsh/-/packages/"
-          },
-          "engines": {}
-        },
-        {
-          "version": "1.0.3",
-          "publishTimestamp": 1795432039,
           "source": {
             "type": "npm",
             "registry": "https://npm.cnb.cool/dtapp/dsh/-/packages/"
