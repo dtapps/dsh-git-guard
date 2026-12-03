@@ -15,6 +15,9 @@ updates:
     directory: '/'
     schedule:
       interval: 'daily'
+    cooldown:
+      # 不启用冷却时间
+      default-days: 0
     labels:
       - 'dependencies'
       - 'github-actions'
