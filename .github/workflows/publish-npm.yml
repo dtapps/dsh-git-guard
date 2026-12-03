@@ -328,10 +328,12 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$DOCS_TRIGGER_TOKEN" ] || { echo "::warning::未配置 secrets.DOCS_TRIGGER_TOKEN，跳过索引更新"; exit 0; }
+          # timestamp（epoch 秒）为 docs 仓库 update-market-index.yml 的可选入参，
+          # 用真实发布时间而非流水线触发时间。
           curl -fsS --max-time 60 -X POST \
             "${CNB_API%/}/dtapp/dsh-git-guard-docs/-/build/start" \
             -H "Authorization: Bearer ${DOCS_TRIGGER_TOKEN}" \
             -H 'Accept: application/vnd.cnb.api+json' \
             -H 'Content-Type: application/json' \
-            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"files\":\"market/index.npm.json\"}}"
+            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"files\":\"market/index.npm.json\",\"timestamp\":\"$(date +%s)\"}}"
           echo "已触发文档站更新 market/index.npm.json（${VERSION}）"

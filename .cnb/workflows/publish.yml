@@ -203,31 +203,47 @@
         previous_tag: PREVIOUS_TAG
         commit_count: CHANGELOG_COMMIT_COUNT
 
-    - name: 准备发布参数
+    # 发布时间戳（epoch 秒）：docs 仓库 update-market-index.yml 的可选入参，
+    # 用真实发布时间而非流水线触发时间。cnb:trigger 的 env 不能跑 shell，先导出再引用。
+    - name: 计算发布时间戳
       if: |
         [ "$VERSION_EXISTS" != "true" ]
       script: |
         set -e
-        if [ "$PRERELEASE" = "false" ]; then MAKE_LATEST=true; else MAKE_LATEST=false; fi
-        echo "##[set-output MAKE_LATEST=${MAKE_LATEST}]"
+        PUBLISH_TIMESTAMP="$(date +%s)"
+        echo "发布时间戳：${PUBLISH_TIMESTAMP}"
+        echo "##[set-output PUBLISH_TIMESTAMP=${PUBLISH_TIMESTAMP}]"
       exports:
-        MAKE_LATEST: MAKE_LATEST
+        PUBLISH_TIMESTAMP: PUBLISH_TIMESTAMP
 
     # 官方插件：Release 已存在时默认删除后重建（overlying: false）。
     # tag 必填且非 tag_push 事件不会自动取，title 缺省即等于 tag。
     # descriptionFromFile 按「相对工作区的路径」解析，插件导出的 CHANGELOG_FILE 是
     # /workspace/CHANGELOG.md 这类绝对路径，再传进去会拼成 workspace/workspace/... 报 404，
     # 所以这里直接用相对路径（与上面 out_file 保持一致）。
-    - name: 创建 Release
+    # preRelease / latest 是布尔参数（yaml-schema 校验），不能用 $PRERELEASE/$MAKE_LATEST
+    # 字符串注入，改为两个互斥 stage 按 PRERELEASE 分流后写死布尔值。
+    - name: 创建 Release（正式版）
       type: git:release
       if: |
-        [ "$VERSION_EXISTS" != "true" ]
+        [ "$VERSION_EXISTS" != "true" ] && [ "$PRERELEASE" != "true" ]
       options:
         tag: $TAG
         title: 'DSHGitGuard $TAG'
         descriptionFromFile: CHANGELOG.md
-        preRelease: $PRERELEASE
-        latest: $MAKE_LATEST
+        preRelease: false
+        latest: true
+
+    - name: 创建 Release（预发布）
+      type: git:release
+      if: |
+        [ "$VERSION_EXISTS" != "true" ] && [ "$PRERELEASE" = "true" ]
+      options:
+        tag: $TAG
+        title: 'DSHGitGuard $TAG'
+        descriptionFromFile: CHANGELOG.md
+        preRelease: true
+        latest: false
 
     # Release 已成功后再发布 npm；前面任一步失败都不会动制品库。
     - name: 发布到制品库
@@ -265,6 +281,7 @@
         env:
           version: $VERSION
           files: market/index.json
+          timestamp: $PUBLISH_TIMESTAMP
 
 main:
   # 定时（每天北京时间 00:00）与手动（web_trigger_publish 按钮）各跑一组
