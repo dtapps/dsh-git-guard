@@ -315,10 +315,10 @@ jobs:
       # 发布成功后通过 OpenAPI 触发文档站的插件市场索引工作流（跨仓库），
       # 事件见 dsh-git-guard-docs/.cnb/workflows/update-market-index.yml 的
       # api_trigger_update_market_index，env 需要 version 与 files。
+      # 不按 exists 跳过：npm 公共源已有该版本（重跑）时也要刷新索引的 publishTimestamp。
       # 令牌 secrets.DOCS_TRIGGER_TOKEN 需要对 dtapp/dsh-git-guard-docs 有触发器权限；
       # 索引更新是发布后的附带动作，失败不阻断发布结果。
       - name: 触发文档站更新插件市场索引
-        if: steps.version_exists.outputs.exists != 'true'
         continue-on-error: true
         shell: bash
         env:

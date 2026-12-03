@@ -205,9 +205,8 @@
 
     # 发布时间戳（epoch 秒）：docs 仓库 update-market-index.yml 的可选入参，
     # 用真实发布时间而非流水线触发时间。cnb:trigger 的 env 不能跑 shell，先导出再引用。
+    # 不按 VERSION_EXISTS 跳过：版本已存在时下面的索引触发 stage 仍要执行。
     - name: 计算发布时间戳
-      if: |
-        [ "$VERSION_EXISTS" != "true" ]
       script: |
         set -e
         PUBLISH_TIMESTAMP="$(date +%s)"
@@ -263,13 +262,13 @@
     # 发布成功后跨仓库触发文档站的插件市场索引工作流
     # （dsh-git-guard-docs/.cnb/workflows/update-market-index.yml 的
     # api_trigger_update_market_index 事件，env 需要 version 与 files）。
+    # 本 stage 不按 VERSION_EXISTS 跳过：版本已存在（重跑）时也要刷新索引的
+    # publishTimestamp；只是不发布新包。
     # 令牌用专用密钥变量 DOCS_TRIGGER_TOKEN（由 imports 的 envs/dsh-git-guard.yml 提供）：
     # 需要对 dtapp/dsh-git-guard-docs 有「触发器」权限；内置 CNB_TOKEN 在 crontab
     # 定时任务里默认只能访问当前仓库。
     # 索引更新是发布后的附带动作，失败不阻断发布结果。
     - name: 触发文档站更新插件市场索引
-      if: |
-        [ "$VERSION_EXISTS" != "true" ]
       allowFailure: true
       type: cnb:trigger
       options:
