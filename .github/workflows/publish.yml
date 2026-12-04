@@ -235,7 +235,7 @@ jobs:
       - name: 生成更新内容
         id: changelog
         if: steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-changelog-action@v1.0.9
+        uses: dtapps/release-changelog-action@v1.0.13
         with:
           mode: changelog
           version: ${{ steps.version.outputs.TAG }}
