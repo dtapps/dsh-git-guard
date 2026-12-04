@@ -72,7 +72,7 @@ jobs:
 
       - name: 解析版本号
         id: parse
-        uses: dtapps/release-version-action@v1.0.2
+        uses: dtapps/release-version-action@v1.0.8
         with:
           mode: parse
           version: ${{ github.event_name == 'schedule' && 'nightly' || inputs.version }}
@@ -123,7 +123,7 @@ jobs:
       - name: 校验版本号与 Tag
         id: validate
         if: steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-version-action@v1.0.2
+        uses: dtapps/release-version-action@v1.0.8
         with:
           mode: validate
           version: ${{ steps.parse.outputs.tag }}
@@ -235,7 +235,7 @@ jobs:
       - name: 生成更新内容
         id: changelog
         if: steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-changelog-action@v1.0.3
+        uses: dtapps/release-changelog-action@v1.0.9
         with:
           mode: changelog
           version: ${{ steps.version.outputs.TAG }}
