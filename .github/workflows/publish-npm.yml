@@ -103,7 +103,7 @@ jobs:
 
       - name: 解析版本号
         id: parse
-        uses: dtapps/release-version-action@v1.0.8
+        uses: dtapps/release-version-action@v1.0.10
         with:
           mode: parse
           version: ${{ inputs.version }}
@@ -149,7 +149,7 @@ jobs:
       - name: 校验版本号与 Tag
         id: validate
         if: github.event_name == 'workflow_dispatch' && steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-version-action@v1.0.8
+        uses: dtapps/release-version-action@v1.0.10
         with:
           mode: validate
           version: ${{ steps.parse.outputs.tag }}
