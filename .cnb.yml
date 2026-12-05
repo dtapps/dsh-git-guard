@@ -7,5 +7,4 @@ include:
   - https://cnb.cool/dtapp/ci-templates/-/blob/main/code-security-config.yml
   - https://cnb.cool/dtapp/ci-templates/-/blob/main/codewiki.yml
   - https://cnb.cool/dtapp/ci-templates/-/blob/main/knowledge-base.yml
-  - https://cnb.cool/dtapp/ci-templates/-/blob/main/release-cleanup.yml
   - https://cnb.cool/dtapp/ci-templates/-/blob/main/sca.yml

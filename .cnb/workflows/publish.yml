@@ -326,12 +326,6 @@
           timestamp: $PUBLISH_TIMESTAMP
 
 main:
-  # 定时（每天北京时间 00:00）与手动（web_trigger_publish 按钮）各跑一组
-  # 「版本门禁 -> 发布」pipeline；两条 pipeline 用同一个 cnb:await/resolve key 配对。
-  'crontab: 0 0 * * *':
-    - *trigger_version_gate
-    - *trigger_release
-
   # 手动执行：version 由 .cnb/web_trigger.yml 的 inputs 表单注入。
   web_trigger_publish:
     - *trigger_version_gate
