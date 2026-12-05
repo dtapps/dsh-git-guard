@@ -6,8 +6,9 @@
 # 怎么被调用：publish.yml 的 release job 成功后，用 workflow_call 把这个 job 已经
 # **算好的版本号**传进来，所以两边版本一定一致。早先用 workflow_run + 从 tag 反推
 # 版本，同一个提交上存在多个 tag 时会取到错的那个（例如把 nightly 当成你填的正式版）。
-# version-gate job 在 workflow_call 路径只解析版本、不重复校验 Tag（父工作流已校验，
-# 且此时父工作流刚创建完 Tag）；workflow_dispatch 手动补发时才解析并校验 Tag。
+# version-gate job 只解析版本、不校验 Tag（tag 的创建与校验全归 publish.yml）：
+# 手动 workflow_dispatch 补发的场景正是「tag 已存在、只是 npmjs 没发成功」，
+# 在这里校验 Tag 会让补发必然失败。
 #
 # 只做「发到 npm」这一段：tag、Release 由 Release 工作流负责，这里重复它们只会和
 # 已存在的 tag / Release 抢。插件市场索引由 dsh-git-guard-docs 仓库维护，发布成功后
@@ -124,7 +125,7 @@ jobs:
             *) echo "dist_tag=next" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      # 包版本已存在则跳过 validate，保持「已存在则全部跳过、工作流成功」的口径。
+      # 包版本已存在则全部跳过，保持「已存在则工作流成功」的口径。
       - name: 检查 npm 版本是否已存在
         id: version_exists
         shell: bash
@@ -137,24 +138,12 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -eq 0 ]; then
-            echo "::notice::npm 公共源已有 ${NPMJS_NAME}@${VERSION}，跳过 Tag 校验与后续发布"
+            echo "::notice::npm 公共源已有 ${NPMJS_NAME}@${VERSION}，跳过后续发布"
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "npm 公共源尚无 ${NPMJS_NAME}@${VERSION}，继续校验 Tag"
+            echo "npm 公共源尚无 ${NPMJS_NAME}@${VERSION}，继续发布"
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-
-      # workflow_call 路径的 Tag 已由 publish.yml 校验且刚被重建，重复校验会必然失败；
-      # 只有手动 workflow_dispatch 补发时才在这里校验 Tag。
-      - name: 校验版本号与 Tag
-        id: validate
-        if: github.event_name == 'workflow_dispatch' && steps.version_exists.outputs.exists != 'true'
-        uses: dtapps/release-version-action@v1.0.10
-        with:
-          mode: validate
-          version: ${{ steps.parse.outputs.tag }}
-          fetch_tags: true
-          allow_existing_nightly: true
 
   publish-npm:
     needs: version-gate
