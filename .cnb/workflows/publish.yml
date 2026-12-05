@@ -14,7 +14,7 @@
 #     .cnb/web_trigger.yml）。CNB 按 input key 原样注入环境变量，即小写 $version。
 #
 # 入参 version 规则由 release-version 插件统一处理：
-#   1.2.3                  -> 正式版，Release 不勾选 prerelease，npm dist-tag=latest
+#   1.2.3                  -> 正式版，Release 勾选 latest、不勾选 prerelease，npm dist-tag=latest
 #   1.2.3-rc.1             -> 预发布（rc 渠道）
 #   1.2.3-beta.1           -> 预发布（beta 渠道）
 #   1.2.3-alpha.1          -> 预发布（alpha 渠道）
@@ -215,14 +215,19 @@
       exports:
         PUBLISH_TIMESTAMP: PUBLISH_TIMESTAMP
 
-    # 官方插件：Release 已存在时默认删除后重建（overlying: false）。
+    # 官方插件 git:release（https://docs.cnb.cool/zh/build/internal-steps/git/release.md）。
+    #   * overlying: false —— 非叠加模式：Release 已存在时先删除再重建。官方默认就是 false，
+    #     这里显式写出，防止以后被误改成 true 变成「只编辑不重建」。
+    #   * preRelease / latest 按版本号有没有后缀分流：
+    #       无后缀（1.2.3 正式版）              -> preRelease: false + latest: true
+    #       有后缀（-rc/-beta/-alpha/-nightly）-> preRelease: true  + latest: false
+    #     这两个是布尔参数（yaml-schema 校验），不能用 $PRERELEASE 字符串注入，所以拆成
+    #     两个互斥 stage，由 if 里的 $PRERELEASE（parse 给出的「版本号是否带后缀」）分流。
     # tag 必填且非 tag_push 事件不会自动取，title 缺省即等于 tag。
     # descriptionFromFile 按「相对工作区的路径」解析，插件导出的 CHANGELOG_FILE 是
     # /workspace/CHANGELOG.md 这类绝对路径，再传进去会拼成 workspace/workspace/... 报 404，
     # 所以这里直接用相对路径（与上面 out_file 保持一致）。
-    # preRelease / latest 是布尔参数（yaml-schema 校验），不能用 $PRERELEASE/$MAKE_LATEST
-    # 字符串注入，改为两个互斥 stage 按 PRERELEASE 分流后写死布尔值。
-    - name: 创建 Release（正式版）
+    - name: 创建 Release（正式版：无后缀）
       type: git:release
       if: |
         [ "$VERSION_EXISTS" != "true" ] && [ "$PRERELEASE" != "true" ]
@@ -230,10 +235,11 @@
         tag: $TAG
         title: 'DSHGitGuard $TAG'
         descriptionFromFile: CHANGELOG.md
+        overlying: false
         preRelease: false
         latest: true
 
-    - name: 创建 Release（预发布）
+    - name: 创建 Release（预发布：带后缀）
       type: git:release
       if: |
         [ "$VERSION_EXISTS" != "true" ] && [ "$PRERELEASE" = "true" ]
@@ -241,6 +247,7 @@
         tag: $TAG
         title: 'DSHGitGuard $TAG'
         descriptionFromFile: CHANGELOG.md
+        overlying: false
         preRelease: true
         latest: false
 
