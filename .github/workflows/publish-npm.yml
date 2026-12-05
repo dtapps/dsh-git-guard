@@ -47,6 +47,15 @@
 # 「版本已存在就告警放过」的容错。
 #
 # https://github.com/actions/checkout
+#
+# release-version-action 的七个输出在本流程中的落位（两份发布工作流保持一致）：
+#   tag          -> 打包核对日志 + 索引触发 payload（Release 标签由 publish.yml 负责）
+#   version      -> 版本存在性查询 + package.json.version + 打包产物版本核对 + 索引触发 payload
+#   prerelease   -> dist-tag 一致性核对 + 索引触发 payload
+#   version_type -> 版本类型标识 + dist-tag 核对日志 + 索引触发 payload
+#   channel      -> dist-tag 映射（stable→latest）+ 核对日志 + 索引触发 payload
+#   version_base -> 三段基版本，作为打包产物目录（dist/<version_base>/）
+#   version_pkg  -> 把 `-` 换成 `~` 的打包版本，作为 tarball 文件名（npm 版本号只能用 version）
 name: Release Public NPM
 
 on:
@@ -94,6 +103,12 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.parse.outputs.version }}
+      tag: ${{ steps.parse.outputs.tag }}
+      prerelease: ${{ steps.parse.outputs.prerelease }}
+      version_type: ${{ steps.parse.outputs.version_type }}
+      channel: ${{ steps.parse.outputs.channel }}
+      version_base: ${{ steps.parse.outputs.version_base }}
+      version_pkg: ${{ steps.parse.outputs.version_pkg }}
       dist_tag: ${{ steps.dist_tag.outputs.dist_tag }}
       exists: ${{ steps.version_exists.outputs.exists }}
     steps:
@@ -195,43 +210,23 @@ jobs:
           fi
           cat "$HOME/.npmrc"
 
-      # 版本号一律以 version-gate 输出为准（workflow_call 时即上游 Release 算好的版本）。
-      - name: 接收版本门禁结果
-        id: version
-        shell: bash
-        env:
-          VERSION: ${{ needs.version-gate.outputs.version }}
-          DIST_TAG: ${{ needs.version-gate.outputs.dist_tag }}
-        run: |
-          set -euo pipefail
-          {
-            echo "VERSION=${VERSION}"
-            echo "DIST_TAG=${DIST_TAG}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: 接收版本存在标记
-        id: version_exists
-        shell: bash
-        env:
-          EXISTS: ${{ needs.version-gate.outputs.exists }}
-        run: echo "exists=${EXISTS}" >> "$GITHUB_OUTPUT"
-
+      # version-gate 的输出在下面各步骤直接引用，不再中转打印一遍。
       - name: 包版本已存在，跳过后续步骤
-        if: steps.version_exists.outputs.exists == 'true'
+        if: needs.version-gate.outputs.exists == 'true'
         shell: bash
         run: echo "::notice::npm 公共源已有该版本，跳过后续全部步骤"
 
       - name: 插件逻辑自检
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         run: node test.mjs
 
       # npm 公共源不限 scope，沿用 package.json 原包名 @dtapp；包内 README 用 npm 版。
       # repository.url 必须指向本 GitHub 仓库，否则 npm 的 trusted publishing 校验不通过。
       - name: 写入版本号、npm 包名、仓库地址与 README
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         shell: bash
         env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.VERSION }}
+          PACKAGE_VERSION: ${{ needs.version-gate.outputs.version }}
           GITHUB_URL: https://github.com/${{ github.repository }}
         run: |
           set -euo pipefail
@@ -242,12 +237,55 @@ jobs:
           echo "将要发布：$(node -p "require('./package.json').name + '@' + require('./package.json').version")"
           echo "包内 README.md：$(wc -c < README.md) 字节"
 
-      # registry 与 _authToken 已由上面那步写进 .npmrc，这里只负责发布与容错。
-      - name: 发布到 npm 公共源
-        if: steps.version_exists.outputs.exists != 'true'
+      # 打包阶段：version_base 定打包目录，version_pkg 把 `-` 换成 `~` 后定包文件名；
+      # version 仍是 package.json / npm 唯一合法的 semver。
+      # prerelease / channel / version_type / tag 用来交叉核对 dist-tag，避免发错渠道。
+      - name: 生成打包产物并核对版本参数
+        id: package
+        if: needs.version-gate.outputs.exists != 'true'
         shell: bash
         env:
-          DIST_TAG: ${{ steps.version.outputs.DIST_TAG }}
+          VERSION: ${{ needs.version-gate.outputs.version }}
+          TAG: ${{ needs.version-gate.outputs.tag }}
+          PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
+          VERSION_TYPE: ${{ needs.version-gate.outputs.version_type }}
+          CHANNEL: ${{ needs.version-gate.outputs.channel }}
+          VERSION_BASE: ${{ needs.version-gate.outputs.version_base }}
+          VERSION_PKG: ${{ needs.version-gate.outputs.version_pkg }}
+          DIST_TAG: ${{ needs.version-gate.outputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          slug="${NPMJS_NAME##*/}"
+          # version_base 定打包目录，version_pkg 定包文件名，二者互不覆盖。
+          outdir="dist/${VERSION_BASE}"
+          mkdir -p "$outdir"
+          packed="$(npm pack --pack-destination "$outdir" | tail -1)"
+          packed_file="$(basename "$packed")"
+          tarball="${outdir}/${slug}-${VERSION_PKG}.tgz"
+          if [ "$packed_file" != "$(basename "$tarball")" ]; then mv "${outdir}/${packed_file}" "$tarball"; fi
+          packed_version="$(tar -xOf "$tarball" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")"
+          if [ "$packed_version" != "$VERSION" ]; then
+            echo "::error::打包产物版本 ${packed_version} 与 version ${VERSION} 不一致"
+            exit 1
+          fi
+          if [ "$PRERELEASE" = "true" ] && [ "$CHANNEL" = "stable" ]; then
+            echo "::warning::prerelease=true 但 channel=stable，请核对 ${TAG}（${VERSION_TYPE}）"
+          fi
+          if [ "$PRERELEASE" = "true" ] && [ "$DIST_TAG" = "latest" ]; then
+            echo "::warning::预发布版本 ${TAG}（${VERSION_TYPE}）不应占用 latest dist-tag"
+          fi
+          if [ "$PRERELEASE" = "false" ] && [ "$DIST_TAG" != "latest" ]; then
+            echo "::warning::正式版 ${TAG}（${VERSION_TYPE}）的 dist-tag 为 ${DIST_TAG}，预期 latest"
+          fi
+          echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+          echo "打包产物 ${tarball}：version=${VERSION}，version_base=${VERSION_BASE}，version_pkg=${VERSION_PKG}，channel=${CHANNEL}，version_type=${VERSION_TYPE}，prerelease=${PRERELEASE}"
+
+      # registry 与 _authToken 已由上面那步写进 .npmrc，这里只负责发布与容错。
+      - name: 发布到 npm 公共源
+        if: needs.version-gate.outputs.exists != 'true'
+        shell: bash
+        env:
+          DIST_TAG: ${{ needs.version-gate.outputs.dist_tag }}
         run: |
           set -euo pipefail
           # 两条认证路径：OIDC（trusted publishing，优先）或 NPM_TOKEN（过渡期 fallback）。
@@ -313,16 +351,23 @@ jobs:
         env:
           CNB_API: ${{ vars.CNB_API_ENDPOINT || 'https://api.cnb.cool' }}
           DOCS_TRIGGER_TOKEN: ${{ secrets.DOCS_TRIGGER_TOKEN }}
-          VERSION: ${{ steps.version.outputs.VERSION }}
+          VERSION: ${{ needs.version-gate.outputs.version }}
+          TAG: ${{ needs.version-gate.outputs.tag }}
+          PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
+          VERSION_TYPE: ${{ needs.version-gate.outputs.version_type }}
+          CHANNEL: ${{ needs.version-gate.outputs.channel }}
+          VERSION_BASE: ${{ needs.version-gate.outputs.version_base }}
+          VERSION_PKG: ${{ needs.version-gate.outputs.version_pkg }}
         run: |
           set -euo pipefail
           [ -n "$DOCS_TRIGGER_TOKEN" ] || { echo "::warning::未配置 secrets.DOCS_TRIGGER_TOKEN，跳过索引更新"; exit 0; }
           # timestamp（epoch 秒）为 docs 仓库 update-market-index.yml 的可选入参，
-          # 用真实发布时间而非流水线触发时间。
+          # 用真实发布时间而非流水线触发时间。七个版本参数一并带到索引流水线，
+          # 便于按渠道/版本类型归档（docs 侧忽略未使用的 env）。
           curl -fsS --max-time 60 -X POST \
             "${CNB_API%/}/dtapp/dsh-git-guard-docs/-/build/start" \
             -H "Authorization: Bearer ${DOCS_TRIGGER_TOKEN}" \
             -H 'Accept: application/vnd.cnb.api+json' \
             -H 'Content-Type: application/json' \
-            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"files\":\"market/index.npm.json\",\"timestamp\":\"$(date +%s)\"}}"
-          echo "已触发文档站更新 market/index.npm.json（${VERSION}）"
+            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"tag\":\"${TAG}\",\"version_type\":\"${VERSION_TYPE}\",\"channel\":\"${CHANNEL}\",\"prerelease\":\"${PRERELEASE}\",\"version_base\":\"${VERSION_BASE}\",\"version_pkg\":\"${VERSION_PKG}\",\"files\":\"market/index.npm.json\",\"timestamp\":\"$(date +%s)\"}}"
+          echo "已触发文档站更新 market/index.npm.json（${VERSION} / ${VERSION_TYPE} / ${CHANNEL}）"

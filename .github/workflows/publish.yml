@@ -18,6 +18,15 @@
 #
 # https://github.com/actions/checkout
 # https://github.com/softprops/action-gh-release
+#
+# release-version-action 的七个输出在本流程中的落位（两份发布工作流保持一致）：
+#   tag          -> validate 入参 + Release tag_name/name + changelog.version + 索引触发 payload
+#   version      -> 版本存在性查询 + package.json.version + 索引触发 payload
+#   prerelease   -> Release prerelease 开关 + 索引触发 payload
+#   version_type -> Release 名称里的「正式版/预发布」标识 + 索引触发 payload
+#   channel      -> dist-tag 映射（stable→latest）+ Release 名称里的渠道标识 + 索引触发 payload
+#   version_base -> 三段基版本，作为打包产物目录（dist/<version_base>/）
+#   version_pkg  -> 把 `-` 换成 `~` 的打包版本，作为 tarball 文件名（npm 版本号只能用 version）
 name: Release Package
 
 on:
@@ -57,8 +66,11 @@ jobs:
     outputs:
       version: ${{ steps.parse.outputs.version }}
       tag: ${{ steps.parse.outputs.tag }}
-      channel: ${{ steps.parse.outputs.channel }}
       prerelease: ${{ steps.parse.outputs.prerelease }}
+      version_type: ${{ steps.parse.outputs.version_type }}
+      channel: ${{ steps.parse.outputs.channel }}
+      version_base: ${{ steps.parse.outputs.version_base }}
+      version_pkg: ${{ steps.parse.outputs.version_pkg }}
       dist_tag: ${{ steps.dist_tag.outputs.dist_tag }}
       exists: ${{ steps.version_exists.outputs.exists }}
     steps:
@@ -134,11 +146,11 @@ jobs:
       image: ghcr.io/dtapps/golang:latest
       env:
         GIT_SHIM_SAFE_DIRECTORY: 'true'
-    # 解析出的版本号传给下面的 publish-npm（workflow_call），保证两边发的是同一个版本。
+    # 解析出的版本号直接取自 version-gate，传给下面的 publish-npm（workflow_call）。
     outputs:
-      version: ${{ steps.version.outputs.VERSION }}
-      dist_tag: ${{ steps.version.outputs.DIST_TAG }}
-      exists: ${{ steps.version_exists.outputs.exists }}
+      version: ${{ needs.version-gate.outputs.version }}
+      dist_tag: ${{ needs.version-gate.outputs.dist_tag }}
+      exists: ${{ needs.version-gate.outputs.exists }}
     env:
       NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -175,91 +187,98 @@ jobs:
           echo "npm $(npm -v) / node $(node -v)"
           cat "$HOME/.npmrc"
 
-      # 直接接收 version-gate 的结果，不在 release job 重新解析 / 重新查版本。
-      # 保留 steps.version / steps.version_exists 的输出名，沿用下面已有的步骤条件。
-      - name: 接收版本门禁结果
-        id: version
-        shell: bash
-        env:
-          VERSION: ${{ needs.version-gate.outputs.version }}
-          TAG: ${{ needs.version-gate.outputs.tag }}
-          PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
-          DIST_TAG: ${{ needs.version-gate.outputs.dist_tag }}
-        run: |
-          set -euo pipefail
-          {
-            echo "VERSION=${VERSION}"
-            echo "TAG=${TAG}"
-            echo "PRERELEASE=${PRERELEASE}"
-            echo "DIST_TAG=${DIST_TAG}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: 接收版本存在标记
-        id: version_exists
-        shell: bash
-        env:
-          EXISTS: ${{ needs.version-gate.outputs.exists }}
-        run: echo "exists=${EXISTS}" >> "$GITHUB_OUTPUT"
-
+      # version-gate 的输出在下面各步骤直接引用，不再中转打印一遍。
       - name: 包版本已存在，跳过后续步骤
-        if: steps.version_exists.outputs.exists == 'true'
+        if: needs.version-gate.outputs.exists == 'true'
         shell: bash
         run: echo "::notice::包版本已存在，跳过后续全部步骤"
 
       - name: 插件逻辑自检
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         run: node test.mjs
 
       - name: 辅助脚本自检
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         run: node test-setup-registry.mjs
 
       - name: 写入版本号与 GitHub Packages 包名
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         shell: bash
         env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.VERSION }}
+          PACKAGE_VERSION: ${{ needs.version-gate.outputs.version }}
         run: |
           set -euo pipefail
           node -e "const fs=require('fs');const p=require('./package.json');p.version=process.env.PACKAGE_VERSION;p.name=process.env.PUBLISH_NAME;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
 
       - name: 使用 docs/README.github.md 覆盖 README.md
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         shell: bash
         run: cp docs/README.github.md README.md
 
       # mode=changelog 只生成分组提交变更；插件写出的 CHANGELOG.md 直接作为 Release 正文。
       - name: 生成更新内容
         id: changelog
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         uses: dtapps/release-changelog-action@v1.0.14
         with:
           mode: changelog
-          version: ${{ steps.version.outputs.TAG }}
+          version: ${{ needs.version-gate.outputs.tag }}
           out_file: CHANGELOG.md
           changelog_limit: 50
           fetch_tags: true
           fetch_history: true
 
+      # 打包阶段：version_base 定打包目录，version_pkg 把 `-` 换成 `~` 后定包文件名，
+      # 产物落在 dist/<version_base>/<slug>-<version_pkg>.tgz；npm 版本号仍只能用 version。
+      - name: 生成打包产物
+        id: package
+        if: needs.version-gate.outputs.exists != 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.version-gate.outputs.version }}
+          VERSION_BASE: ${{ needs.version-gate.outputs.version_base }}
+          VERSION_PKG: ${{ needs.version-gate.outputs.version_pkg }}
+        run: |
+          set -euo pipefail
+          slug="${PUBLISH_NAME##*/}"
+          # version_base 定打包目录，version_pkg 定包文件名，二者互不覆盖。
+          outdir="dist/${VERSION_BASE}"
+          mkdir -p "$outdir"
+          packed="$(npm pack --pack-destination "$outdir" | tail -1)"
+          packed_file="$(basename "$packed")"
+          tarball="${outdir}/${slug}-${VERSION_PKG}.tgz"
+          if [ "$packed_file" != "$(basename "$tarball")" ]; then mv "${outdir}/${packed_file}" "$tarball"; fi
+          packed_version="$(tar -xOf "$tarball" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")"
+          if [ "$packed_version" != "$VERSION" ]; then
+            echo "::error::打包产物版本 ${packed_version} 与 version ${VERSION} 不一致"
+            exit 1
+          fi
+          echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+          echo "打包产物 ${tarball}：version=${VERSION}，version_base=${VERSION_BASE}，version_pkg=${VERSION_PKG}"
+
       - name: 创建 Release
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.version.outputs.TAG }}
+          tag_name: ${{ needs.version-gate.outputs.tag }}
           # tag 不存在时由 action 创建；默认落在仓库默认分支，这里钉到本次构建提交。
           target_commitish: ${{ github.sha }}
-          name: DSHGitGuard ${{ steps.version.outputs.TAG }}
-          prerelease: ${{ steps.version.outputs.PRERELEASE == 'true' }}
+          # version_type / channel 只是展示标识，不参与条件判断；prerelease 才是开关。
+          name: DSHGitGuard ${{ needs.version-gate.outputs.tag }}（${{ needs.version-gate.outputs.version_type }} · ${{ needs.version-gate.outputs.channel
+            }}）
+          prerelease: ${{ needs.version-gate.outputs.prerelease == 'true' }}
           body_path: ${{ steps.changelog.outputs.body_file }}
+          # version_pkg 命名的打包产物随 Release 一起归档。
+          files: ${{ steps.package.outputs.tarball }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Release 已成功后再发布 npm；前面任一步失败都不会动制品库。
       - name: 发布到 GitHub Packages
-        if: steps.version_exists.outputs.exists != 'true'
+        if: needs.version-gate.outputs.exists != 'true'
         shell: bash
         env:
-          DIST_TAG: ${{ steps.version.outputs.DIST_TAG }}
+          DIST_TAG: ${{ needs.version-gate.outputs.dist_tag }}
         run: |
           set -euo pipefail
           set +e
@@ -300,19 +319,26 @@ jobs:
         env:
           CNB_API: ${{ vars.CNB_API_ENDPOINT || 'https://api.cnb.cool' }}
           DOCS_TRIGGER_TOKEN: ${{ secrets.DOCS_TRIGGER_TOKEN }}
-          VERSION: ${{ steps.version.outputs.VERSION }}
+          VERSION: ${{ needs.version-gate.outputs.version }}
+          TAG: ${{ needs.version-gate.outputs.tag }}
+          PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
+          VERSION_TYPE: ${{ needs.version-gate.outputs.version_type }}
+          CHANNEL: ${{ needs.version-gate.outputs.channel }}
+          VERSION_BASE: ${{ needs.version-gate.outputs.version_base }}
+          VERSION_PKG: ${{ needs.version-gate.outputs.version_pkg }}
         run: |
           set -euo pipefail
           [ -n "$DOCS_TRIGGER_TOKEN" ] || { echo "::warning::未配置 secrets.DOCS_TRIGGER_TOKEN，跳过索引更新"; exit 0; }
           # timestamp（epoch 秒）为 docs 仓库 update-market-index.yml 的可选入参，
-          # 用真实发布时间而非流水线触发时间。
+          # 用真实发布时间而非流水线触发时间。七个版本参数一并带到索引流水线，
+          # 便于按渠道/版本类型归档（docs 侧忽略未使用的 env）。
           curl -fsS --max-time 60 -X POST \
             "${CNB_API%/}/dtapp/dsh-git-guard-docs/-/build/start" \
             -H "Authorization: Bearer ${DOCS_TRIGGER_TOKEN}" \
             -H 'Accept: application/vnd.cnb.api+json' \
             -H 'Content-Type: application/json' \
-            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"files\":\"market/index.github.json\",\"timestamp\":\"$(date +%s)\"}}"
-          echo "已触发文档站更新 market/index.github.json（${VERSION}）"
+            -d "{\"branch\":\"main\",\"event\":\"api_trigger_update_market_index\",\"env\":{\"version\":\"${VERSION}\",\"tag\":\"${TAG}\",\"version_type\":\"${VERSION_TYPE}\",\"channel\":\"${CHANNEL}\",\"prerelease\":\"${PRERELEASE}\",\"version_base\":\"${VERSION_BASE}\",\"version_pkg\":\"${VERSION_PKG}\",\"files\":\"market/index.github.json\",\"timestamp\":\"$(date +%s)\"}}"
+          echo "已触发文档站更新 market/index.github.json（${VERSION} / ${VERSION_TYPE} / ${CHANNEL}）"
 
   # 复制出来的 npm 公共源工作流：Release 跑完后，把上面算好的版本号原样传进去。
   # 用 workflow_call 而不是 workflow_run，是为了避免重新猜版本（tag 反推会取错）。
