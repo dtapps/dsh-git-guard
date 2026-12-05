@@ -259,6 +259,49 @@
         access: public
         fail_on_version_conflict: false
 
+    # 发布成功后，用本插件把更新内容发布成「发版公告」Issue。
+    # 版本已存在（重跑）时跳过；nightly 由 skip_versions 跳过；失败不阻断发布。
+    - name: 生成发版公告正文
+      if: |
+        [ "$VERSION_EXISTS" != "true" ]
+      image: docker.cnb.cool/dtapp/plugins/release-changelog:latest
+      allowFailure: true
+      settings:
+        mode: issue # 输出模式：`changelog`（仅变更内容）/ `release`（完整正文）/ `issue`（发布信息 + 变更内容），详见「三种模式」
+        version: ${TAG} # 当前版本，接受 `vX.Y.Z`、`vX.Y.Z-rc.N`、`-beta.N`、`-alpha.N`、`-nightly.YYYYMMDD`、`vYYYYMMDDHHmmss`；省略 `v` 时自动补齐
+        out_file: announcement_body.md # 正文输出文件；相对于 `workspace`，也可以使用绝对路径
+        fetch_tags: true # 是否尽力执行 `git fetch --tags`；失败只告警，继续使用本地 Tag
+        fetch_history: true # 是否尽力补全浅克隆历史；先尝试 `--unshallow`，失败后尝试 `--depth 1000`
+      exports:
+        body_file: ANNOUNCEMENT_BODY_FILE # 正文文件的绝对路径；`git:release` 的 `descriptionFromFile` 不要直接复用该值
+        previous_tag: ANNOUNCEMENT_PREVIOUS_TAG # 变更内容的开始版本（选中的基准 Tag）；首次发布时为空
+
+    # 按标题幂等创建或更新公告；comment=true 会在公告下追加 @ 发版日志助手 的评论。
+    - name: 发布发版公告
+      if: |
+        [ "$VERSION_EXISTS" != "true" ]
+      image: docker.cnb.cool/dtapp/plugins/release-announce:latest
+      allowFailure: true
+      settings:
+        version: ${TAG} # 发布版本号；通常取 release-changelog 的 `version` 输出
+        previous_tag: ${ANNOUNCEMENT_PREVIOUS_TAG} # 上一个对比 tag；通常取 release-changelog 的 `previous_tag` 输出
+        body_file: ${ANNOUNCEMENT_BODY_FILE} # 公告正文文件；通常取 release-changelog 的 `body_file` 输出
+        comment: true # 是否在公告发布后追加评论
+        npc_name: 发版日志助手 # 评论里 @ 的 NPC 角色名
+        skip_versions: nightly # 逗号分隔的版本跳过正则；版本命中任一则跳过公告（正常退出不报错）
+      exports:
+        issue_number: ANNOUNCEMENT_ISSUE_NUMBER # 本次创建或更新的公告 Issue 编号
+        issue_action: ANNOUNCEMENT_ISSUE_ACTION # `created` 或 `updated`
+        comment_status: ANNOUNCEMENT_COMMENT_STATUS # `posted` / `skipped` / `disabled`
+
+    - name: 输出公告结果
+      script: |
+        if [ "${ANNOUNCEMENT_COMMENT_STATUS:-}" = "skipped" ] && [ -z "${ANNOUNCEMENT_ISSUE_NUMBER:-}" ]; then
+          echo "版本命中 skip_versions，跳过发版公告"
+        else
+          echo "公告 Issue: #${ANNOUNCEMENT_ISSUE_NUMBER:-}（${ANNOUNCEMENT_ISSUE_ACTION:-}），评论：${ANNOUNCEMENT_COMMENT_STATUS:-}"
+        fi
+
     # 发布成功后跨仓库触发文档站的插件市场索引工作流
     # （dsh-git-guard-docs/.cnb/workflows/update-market-index.yml 的
     # api_trigger_update_market_index 事件，env 需要 version 与 files）。
