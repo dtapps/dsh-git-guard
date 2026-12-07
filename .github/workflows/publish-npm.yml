@@ -66,6 +66,7 @@ on:
         description: '要发布的版本（1.2.3 / 1.2.3-rc.1 / 1.2.3-nightly.20260101）'
         required: true
         type: string
+        default: nightly
     secrets:
       NPM_TOKEN:
         required: false
