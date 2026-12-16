@@ -1,13 +1,11 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // 定位：Dependabot 为主，Renovate 为备用；由 .github/workflows/renovate.yml
-  //       每天定时运行，也可在 Actions 页面手动触发。
-  // 备用策略：dependencyDashboardApproval=true，定时运行只刷新 Dependency Dashboard，
-  //           不自动开 PR；Dependabot 失效时人工在 Dashboard 勾选需要的更新再创建 PR，
-  //           因此两套机器人不会重复提 PR，也无需停用 dependabot.yml。
+  // 运行方式：Mend 托管 Renovate App（Community Cloud）自动执行，
+  //           本仓库已没有 .github/workflows/renovate.yml，也不需要自备 token。
+  // 与 Dependabot 并存：两个机器人都会自动开 PR，靠 labels 里的 renovate
+  //           标签区分来源；同一更新两边各出一个 PR，择优合并即可。
   extends: ["config:recommended"],
-  // 频率由 workflow 的 cron 控制（每天 00:00 UTC）；这里不额外限制时段。
-  // 备用模式下实际创建 PR 需人工在 Dashboard 批准。
+  // 运行频率由托管 App 控制，这里不限制时段。
   timezone: "Asia/Shanghai",
   schedule: ["at any time"],
   // 本仓库是纯 Node 插件，package.json 目前没有第三方依赖、也没有 lockfile，
@@ -22,18 +20,18 @@
   // major 单独 PR 便于人工评估破坏性变更；minor/patch 按包合并（默认行为，显式声明）。
   separateMajorMinor: true,
   separateMinorPatch: false,
-  // 新版本发布 3 天后再跟进，降低供应链投毒风险。
-  minimumReleaseAge: "3 days",
   // 集中查看待处理更新；只扫描本仓库实际使用的两类依赖，
   // 与 .github/dependabot.yml 的 npm / github-actions 保持一致。
   dependencyDashboard: true,
-  dependencyDashboardApproval: true,
-  // Dashboard 的标题与头尾说明可自定义为中文；正文勾选项列表由 Renovate 生成，保持默认英文。
-  dependencyDashboardTitle: "依赖更新面板（Renovate 备用）",
-  dependencyDashboardHeader: "Dependabot 是主依赖更新方案；本面板仅作备用。普通更新请勾选后再让 Renovate 创建 PR，漏洞修复更新无需勾选会直接建 PR。",
-  dependencyDashboardFooter: "勾选后 Renovate 会在下一次运行时创建 PR；发布未满 3 天的新版本不会显示。",
+  // 自动创建 PR，与 Dependabot 同时生效；若要改成人工在面板勾选后再开 PR，把这里设为 true。
+  dependencyDashboardApproval: false,
+  dependencyDashboardTitle: "依赖更新面板（Renovate）",
+  dependencyDashboardHeader: "Dependabot 与 Renovate 同时生效；本面板集中查看 Renovate 待处理的依赖更新。",
+  dependencyDashboardFooter: "冷却时间按 dependabot.yml 逐生态对齐（npm 1 天、actions 0 天），满足后自动创建 PR。",
   enabledManagers: ["npm", "github-actions"],
-  labels: ["dependencies"],
+  // dependencies 与 dependabot.yml 同名（同一套标签）；renovate 用来区分来源，
+  // 同一更新两边各开一个 PR 时，可用它筛出 Renovate 开的那一个。
+  labels: ["dependencies", "renovate"],
   // 更新 PR 由人工确认后再合并，不自动合入。
   automerge: false,
   packageRules: [
@@ -42,6 +40,8 @@
       matchManagers: ["npm"],
       // 标签名跟随 dependabot.yml，由 sync-labels.yml 自动创建。
       addLabels: ["frontend"],
+      // 与 dependabot.yml 的 cooldown.default-days: 1 一致。
+      minimumReleaseAge: "1 day",
     },
     {
       matchManagers: ["npm"],
@@ -49,6 +49,7 @@
       groupName: "npm 依赖（非 major）",
     },
     // ---------- GitHub Actions ----------
+    // dependabot.yml 对 actions 不设冷却（default-days: 0），这里保持默认 0，不显式声明。
     {matchManagers: ["github-actions"], addLabels: ["github-actions"]},
     {
       matchManagers: ["github-actions"],
