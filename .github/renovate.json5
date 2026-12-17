@@ -1,46 +1,38 @@
 {
+  // 模板：Renovate 配置规范（renovate-config-spec）1.2.5
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // 运行方式：Mend 托管 Renovate App（Community Cloud）自动执行，
-  //           本仓库已没有 .github/workflows/renovate.yml，也不需要自备 token。
-  // 与 Dependabot 并存：两个机器人都会自动开 PR，靠 labels 里的 renovate
-  //           标签区分来源；同一更新两边各出一个 PR，择优合并即可。
+  // 定位与运行方式：由 Mend 官方托管的 Renovate App（Community Cloud）运行，仓库内无 renovate workflow。
+  // 与 Dependabot 同时生效，自动创建 PR；Merge Confidence 徽章由 App 默认开启，无需额外 extend。
+  // 范围：纯 Node 插件，只有 package.json 与 .github/workflows。
   extends: ["config:recommended"],
-  // 运行频率由托管 App 控制，这里不限制时段。
   timezone: "Asia/Shanghai",
   schedule: ["at any time"],
-  // 本仓库是纯 Node 插件，package.json 目前没有第三方依赖、也没有 lockfile，
-  // 实际更新以 GitHub Actions 为主；这里保留限速，避免一次性刷屏。
   prConcurrentLimit: 5,
   prHourlyLimit: 2,
-  // 与 Dependabot 默认的提交风格保持一致：build(deps): bump xxx
-  // config:recommended 默认开启语义化提交（fix/chore），这里显式关闭并覆盖前缀。
+  // 与仓库提交风格保持一致；config:recommended 默认开语义化提交，显式禁用后前缀才稳定生效。
   semanticCommits: "disabled",
   commitMessagePrefix: "build(deps):",
   commitMessageAction: "bump",
-  // major 单独 PR 便于人工评估破坏性变更；minor/patch 按包合并（默认行为，显式声明）。
   separateMajorMinor: true,
   separateMinorPatch: false,
-  // 集中查看待处理更新；只扫描本仓库实际使用的两类依赖，
-  // 与 .github/dependabot.yml 的 npm / github-actions 保持一致。
   dependencyDashboard: true,
-  // 自动创建 PR，与 Dependabot 同时生效；若要改成人工在面板勾选后再开 PR，把这里设为 true。
+  // 自动创建 PR，与 Dependabot 同时生效（不再等待 Dashboard 人工勾选）。
   dependencyDashboardApproval: false,
   dependencyDashboardTitle: "依赖更新面板（Renovate）",
   dependencyDashboardHeader: "Dependabot 与 Renovate 同时生效；本面板集中查看 Renovate 待处理的依赖更新。",
-  dependencyDashboardFooter: "冷却时间按 dependabot.yml 逐生态对齐（npm 1 天、actions 0 天），满足后自动创建 PR。",
-  enabledManagers: ["npm", "github-actions"],
+  dependencyDashboardFooter: "Renovate 会在满足与 dependabot.yml 相同的冷却时间后自动创建 PR。",
   // dependencies 与 dependabot.yml 同名（同一套标签）；renovate 用来区分来源，
-  // 同一更新两边各开一个 PR 时，可用它筛出 Renovate 开的那一个。
+  // 两个机器人同时生效时按这个标签能单独筛出 Renovate 开的 PR。
   labels: ["dependencies", "renovate"],
-  // 更新 PR 由人工确认后再合并，不自动合入。
+  enabledManagers: ["npm", "github-actions"],
   automerge: false,
   packageRules: [
-    // ---------- npm（package.json，无 lockfile） ----------
+    // ---------- npm（package.json） ----------
     {
       matchManagers: ["npm"],
-      // 标签名跟随 dependabot.yml，由 sync-labels.yml 自动创建。
+      postUpdateOptions: ["pnpmDedupe"],
       addLabels: ["frontend"],
-      // 与 dependabot.yml 的 cooldown.default-days: 1 一致。
+      // 与 dependabot.yml 的 cooldown.default-days 对齐：npm 为 1 天。
       minimumReleaseAge: "1 day",
     },
     {
@@ -49,8 +41,12 @@
       groupName: "npm 依赖（非 major）",
     },
     // ---------- GitHub Actions ----------
-    // dependabot.yml 对 actions 不设冷却（default-days: 0），这里保持默认 0，不显式声明。
-    {matchManagers: ["github-actions"], addLabels: ["github-actions"]},
+    {
+      matchManagers: ["github-actions"],
+      addLabels: ["github-actions"],
+      // 与 dependabot.yml github-actions 的 cooldown.default-days: 0 对齐。
+      minimumReleaseAge: "0 days",
+    },
     {
       matchManagers: ["github-actions"],
       matchUpdateTypes: ["minor", "patch", "digest"],
