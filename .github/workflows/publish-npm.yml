@@ -120,7 +120,7 @@ jobs:
 
       - name: 解析版本号
         id: parse
-        uses: dtapps/release-version-action@v1.1.2
+        uses: dtapps/release-version-action@v1.2.2
         with:
           mode: parse
           version: ${{ inputs.version }}
