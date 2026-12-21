@@ -165,7 +165,7 @@ jobs:
     needs: version-gate
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/dtapps/golang:latest
+      image: ghcr.io/dtapps/node:latest
       env:
         GIT_SHIM_SAFE_DIRECTORY: 'true'
     env:

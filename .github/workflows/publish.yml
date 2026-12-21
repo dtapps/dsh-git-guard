@@ -143,7 +143,7 @@ jobs:
     needs: version-gate
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/dtapps/golang:latest
+      image: ghcr.io/dtapps/node:latest
       env:
         GIT_SHIM_SAFE_DIRECTORY: 'true'
     # 解析出的版本号直接取自 version-gate，传给下面的 publish-npm（workflow_call）。

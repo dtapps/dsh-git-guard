@@ -1,3 +1,4 @@
+# GitHub CI 去重 Action 使用（github-ci-dedup-action-use）1.0.2
 # push 自检：与 CNB 的 .cnb/workflows/push.yml 对齐。
 # 本仓库是纯 Node 插件，没有 Go / Wails / pnpm 构建步骤：
 # 检出后直接用 Node 26 跑 test.mjs（插件逻辑自检），外加辅助脚本自检。
@@ -13,17 +14,38 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
-# 同一分支的多次触发串行排队，不取消正在运行的旧任务。
+# 同一个 PR 的 push 会同时触发 push 与 pull_request 两个 run；用 PR 头提交作为
+# group key 让两者 FIFO 排队，前者跑完后后者才能查到成功记录并跳过重复自检。
 concurrency:
-  group: push-check-${{ github.ref }}
+  group: push-check-${{ github.event.pull_request.head.sha || github.sha }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
+  # 轻量检查 Job：只调用去重 Action，命中历史成功时输出 skip=true，不 checkout、不编译。
+  ci_dedup_check:
+    name: 检查去重
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.dedup.outputs.skip }}
+      matched_run_id: ${{ steps.dedup.outputs.matched_run_id }}
+    steps:
+      - name: 检查 CI 去重
+        id: dedup
+        uses: dtapps/ci-dedup-action@main
+        with:
+          workflow_file: push.yml
+          # 与下方 check Job 名称一致（未设 name 时即 Job id：check）
+          job_name: check
+
   check:
+    needs: ci_dedup_check
+    if: needs.ci_dedup_check.outputs.skip != 'true'
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/dtapps/golang:latest
+      image: ghcr.io/dtapps/node:latest
       env:
         GIT_SHIM_SAFE_DIRECTORY: 'true'
     steps:
